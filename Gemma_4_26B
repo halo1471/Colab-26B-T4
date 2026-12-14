@@ -1,0 +1,310 @@
+{
+  "metadata": {
+    "kernelspec": {
+      "display_name": "Python 3",
+      "name": "python3"
+    },
+    "language_info": {
+      "name": "python",
+      "version": "3.13.16",
+      "mimetype": "text/x-python",
+      "codemirror_mode": {
+        "name": "ipython",
+        "version": 3
+      },
+      "pygments_lexer": "ipython3",
+      "nbconvert_exporter": "python",
+      "file_extension": ".py"
+    },
+    "kaggle": {
+      "accelerator": "none",
+      "dataSources": [],
+      "dockerImageVersionId": 28755,
+      "isInternetEnabled": false,
+      "language": "python",
+      "sourceType": "notebook",
+      "isGpuEnabled": false
+    },
+    "colab": {
+      "provenance": [],
+      "toc_visible": true,
+      "gpuType": "T4",
+      "include_colab_link": true
+    },
+    "accelerator": "GPU"
+  },
+  "nbformat_minor": 0,
+  "nbformat": 4,
+  "cells": [
+    {
+      "cell_type": "markdown",
+      "metadata": {
+        "id": "view-in-github",
+        "colab_type": "text"
+      },
+      "source": [
+        "<a href=\"https://colab.research.google.com/github/halo1471/Colab-26B-T4/blob/main/Gemma_4_26B\" target=\"_parent\"><img src=\"https://colab.research.google.com/assets/colab-badge.svg\" alt=\"Open In Colab\"/></a>"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "from google.colab import drive\n",
+        "drive.mount('/content/drive')\n",
+        "!nvidia-smi --query-gpu=name,memory.total --format=csv"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "K8oEflVKNuBv",
+        "outputId": "89c3c744-d7a5-4e75-97c7-7ed0d356cc5e",
+        "collapsed": true
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "Drive already mounted at /content/drive; to attempt to forcibly remount, call drive.mount(\"/content/drive\", force_remount=True).\n",
+            "name, memory.total [MiB]\n",
+            "Tesla T4, 15360 MiB\n"
+          ]
+        }
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "import os\n",
+        "\n",
+        "TAR_PATH = \"/content/drive/MyDrive/llama-bin.tar.gz\"\n",
+        "BIN = \"/tmp/llama.cpp/build/bin/llama-server\"\n",
+        "\n",
+        "if not os.path.exists(BIN):\n",
+        "    if os.path.exists(TAR_PATH):\n",
+        "        print(\"Drive'dan derlenmiş llama-server yükleniyor...\")\n",
+        "        !tar -xzf \"{TAR_PATH}\" -C /\n",
+        "    else:\n",
+        "        print(\"Drive'da llama-bin.tar.gz bulunamadı, sıfırdan derleniyor (~10 dk)...\")\n",
+        "        !git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama.cpp\n",
+        "        !cd /tmp/llama.cpp && cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release\n",
+        "        !cd /tmp/llama.cpp && cmake --build build --target llama-server -j$(nproc)\n",
+        "        !tar -czf \"{TAR_PATH}\" /tmp/llama.cpp/build/bin\n",
+        "\n",
+        "assert os.path.exists(BIN), \"❌ llama-server yüklenemedi!\"\n",
+        "print(\"✅ HAZIR:\", BIN)\n"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "lHhXR5WDPDog",
+        "outputId": "047a855d-c886-4eca-b98b-1841100809bb"
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "Drive'dan derlenmiş llama-server yükleniyor...\n",
+            "✅ HAZIR: /tmp/llama.cpp/build/bin/llama-server\n"
+          ]
+        }
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "import os, requests\n",
+        "\n",
+        "os.makedirs(\"/tmp/models\", exist_ok=True)\n",
+        "REPO = \"unsloth/gemma-4-26B-A4B-it-GGUF\"\n",
+        "files = [f[\"rfilename\"] for f in requests.get(f\"https://huggingface.co/api/models/{REPO}\").json()[\"siblings\"]]\n",
+        "\n",
+        "# 15 GB VRAM'e sığacak en kaliteli Q3 sürümünü sırayla arar\n",
+        "FILE = next((f for q in (\"UD-Q3_K_XL.gguf\", \"Q3_K_M.gguf\", \"Q3_K_S.gguf\", \"IQ3_M.gguf\") for f in files if f.endswith(q) and \"/\" not in f), None)\n",
+        "assert FILE, f\"Uygun Q3 GGUF bulunamadı: {[f for f in files if f.endswith('.gguf')][:15]}\"\n",
+        "\n",
+        "MODEL = f\"/tmp/models/{FILE}\"\n",
+        "if not os.path.exists(MODEL):\n",
+        "    print(\"İndiriliyor:\", FILE)\n",
+        "    !wget -c -q --show-progress --progress=bar:force:noscroll -O \"{MODEL}\" \"https://huggingface.co/{REPO}/resolve/main/{FILE}\"\n",
+        "else:\n",
+        "    print(\"Zaten inmiş:\", FILE)\n",
+        "\n",
+        "# Görsel desteği (mmproj) — VRAM sıkışırsa alttaki satırı MMPROJ = None yapabilirsin\n",
+        "MM_FILE = next((f for f in files if \"mmproj\" in f.lower() and f.endswith(\".gguf\") and \"/\" not in f), None)\n",
+        "MMPROJ = f\"/tmp/models/{MM_FILE}\" if MM_FILE else None\n",
+        "if MMPROJ and not os.path.exists(MMPROJ):\n",
+        "    print(\"Vision (mmproj) indiriliyor:\", MM_FILE)\n",
+        "    !wget -c -q --show-progress --progress=bar:force:noscroll -O \"{MMPROJ}\" \"https://huggingface.co/{REPO}/resolve/main/{MM_FILE}\"\n",
+        "\n",
+        "print(\"✅ MODEL HAZIR:\", MODEL)\n"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "s_GitXnFPIo8",
+        "outputId": "0cfff9b7-a177-409e-9c2d-c203c2d64d14"
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "Zaten inmiş: gemma-4-12b-it-Q6_K.gguf\n",
+            "✅ MODEL HAZIR: /tmp/models/gemma-4-12b-it-Q6_K.gguf\n"
+          ]
+        }
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "!rm -f /tmp/models/*mmproj*\n",
+        "!wget -q --show-progress --progress=bar:force:noscroll -O \"{MMPROJ}\" \"https://huggingface.co/{REPO}/resolve/main/{MM_FILE}\"\n",
+        "!ls -lh \"{MMPROJ}\"\n"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "p0WUwd4nQ74E",
+        "outputId": "29731f6f-724f-46dc-814b-821044424cb1"
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "/tmp/models/mmproj- 100%[===================>] 167.00M   183MB/s    in 0.9s    \n",
+            "-rw-r--r-- 1 root root 168M Dec 14 01:56 /tmp/models/mmproj-BF16.gguf\n"
+          ]
+        }
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "import subprocess, time, requests\n",
+        "\n",
+        "SERVER = \"/tmp/llama.cpp/build/bin/llama-server\"\n",
+        "ALIAS = \"gemma-4-26b\"\n",
+        "LOG = \"/tmp/server.log\"\n",
+        "API_KEY = \"sk-lm-iH0E1lQt:i5fqwJhQO3tJlp9OJiGh\"\n",
+        "\n",
+        "def start(ctx, kv):\n",
+        "    subprocess.run(\"pkill -f llama-server\", shell=True); time.sleep(3)\n",
+        "    cmd = [\n",
+        "        SERVER, \"-m\", MODEL, \"--alias\", ALIAS,\n",
+        "        \"--host\", \"127.0.0.1\", \"--port\", \"8081\",\n",
+        "        \"-ngl\", \"99\", \"-c\", str(ctx), \"-np\", \"1\", \"-fa\", \"on\",\n",
+        "        \"--cache-type-k\", kv, \"--cache-type-v\", kv,\n",
+        "        \"--jinja\", \"--cache-reuse\", \"256\",\n",
+        "        \"--reasoning-budget\", \"0\",\n",
+        "        \"--temp\", \"0.7\", \"--top-p\", \"0.8\", \"--top-k\", \"20\", \"--repeat-penalty\", \"1.05\",\n",
+        "        \"--api-key\", API_KEY,\n",
+        "    ]\n",
+        "    if MMPROJ:\n",
+        "        cmd += [\"--mmproj\", MMPROJ]\n",
+        "\n",
+        "    p = subprocess.Popen(cmd, stdout=open(LOG, \"w\"), stderr=subprocess.STDOUT)\n",
+        "    for _ in range(300):\n",
+        "        if p.poll() is not None: return None\n",
+        "        try:\n",
+        "            if requests.get(\"http://127.0.0.1:8081/health\", timeout=2).status_code == 200: return p\n",
+        "        except: pass\n",
+        "        time.sleep(1)\n",
+        "\n",
+        "CTX = None\n",
+        "for ctx, kv in [(65536, \"q4_0\"), (32768, \"q8_0\"), (32768, \"q4_0\"), (16384, \"q8_0\")]:\n",
+        "    print(f\"Deneniyor: {ctx} context, {kv} cache...\", flush=True)\n",
+        "    srv = start(ctx, kv)\n",
+        "    if srv:\n",
+        "        CTX = ctx\n",
+        "        print(f\"\\n✅ HAZIR → context: {CTX}, cache: {kv}, Vision: {'AÇIK' if MMPROJ else 'YOK'}\")\n",
+        "        break\n",
+        "else:\n",
+        "    print(\"ÇÖKTÜ:\\n\" + open(LOG).read()[-2000:])\n",
+        "\n",
+        "!nvidia-smi --query-gpu=index,memory.used --format=csv"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "Q5TjxO4xPo89",
+        "outputId": "b5e755ff-baa9-4bc3-c481-430d0122d50d"
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "Deneniyor: 65536 context, q4_0 cache...\n",
+            "\n",
+            "✅ HAZIR → context: 65536, cache: q4_0, Vision: AÇIK\n",
+            "index, memory.used [MiB]\n",
+            "0, 10503 MiB\n"
+          ]
+        }
+      ]
+    },
+    {
+      "cell_type": "code",
+      "source": [
+        "import subprocess, threading, time\n",
+        "\n",
+        "NGROK_TOKEN  = \"3NOPPnOo1ktOWJ5Pcgftl361ZIz_6nwWH1bSijHZ1pKz2b3hq\"\n",
+        "NGROK_DOMAIN = \"antelope-italics-appease.ngrok-free.dev\"\n",
+        "\n",
+        "!wget -q https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz -O /tmp/ngrok.tgz && tar -xzf /tmp/ngrok.tgz -C /tmp\n",
+        "!/tmp/ngrok config add-authtoken {NGROK_TOKEN} > /dev/null\n",
+        "\n",
+        "def run_tunnel():\n",
+        "    return subprocess.Popen(\n",
+        "        [\"/tmp/ngrok\", \"http\", f\"--url={NGROK_DOMAIN}\", \"8081\", \"--log=stdout\"],\n",
+        "        stdout=open(\"/tmp/ngrok.log\", \"a\"), stderr=subprocess.STDOUT, start_new_session=True\n",
+        "    )\n",
+        "\n",
+        "subprocess.run(\"pkill -f 'ngrok http'\", shell=True); time.sleep(2)\n",
+        "tun = run_tunnel()\n",
+        "\n",
+        "def watchdog():\n",
+        "    global tun\n",
+        "    while True:\n",
+        "        time.sleep(15)\n",
+        "        if tun.poll() is not None:\n",
+        "            tun = run_tunnel()\n",
+        "\n",
+        "threading.Thread(target=watchdog, daemon=True).start()\n",
+        "time.sleep(4)\n",
+        "print(f\"✅ TÜNEL AKTİF → https://{NGROK_DOMAIN}/v1\")"
+      ],
+      "metadata": {
+        "colab": {
+          "base_uri": "https://localhost:8080/"
+        },
+        "id": "ZdQVGwuXQidc",
+        "outputId": "ded69789-e6b7-4f18-d9a1-634d0b590f94"
+      },
+      "execution_count": null,
+      "outputs": [
+        {
+          "output_type": "stream",
+          "name": "stdout",
+          "text": [
+            "✅ TÜNEL AKTİF → https://antelope-italics-appease.ngrok-free.dev/v1\n"
+          ]
+        }
+      ]
+    }
+  ]
+}
